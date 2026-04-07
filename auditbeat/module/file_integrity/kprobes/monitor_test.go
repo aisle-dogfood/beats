@@ -113,18 +113,39 @@ func (p *monitorTestSuite) TestRunPerfChannelLost() {
 	err = m.Start()
 	p.Require().NoError(err)
 
+	// Send lost events notification
 	select {
 	case perfLost <- 10:
 	case <-time.After(5 * time.Second):
 		p.Fail("timeout at writing perf lost")
 	}
 
+	// Give monitor time to process lost events
+	time.Sleep(100 * time.Millisecond)
+
+	// Verify that monitor continues running (no error received)
 	select {
 	case err = <-m.ErrorChannel():
-		p.Require().Error(err)
-	case <-time.After(5 * time.Second):
-		p.Fail("no error received")
+		p.Fail("monitor should not stop on lost events, but received error: %v", err)
+	case <-time.After(100 * time.Millisecond):
+		// Expected: no error, monitor continues
 	}
+
+	// Verify lost events are counted
+	p.Require().Equal(uint64(10), m.LostEvents())
+
+	// Send more lost events
+	select {
+	case perfLost <- 5:
+	case <-time.After(5 * time.Second):
+		p.Fail("timeout at writing second perf lost")
+	}
+
+	// Give monitor time to process
+	time.Sleep(100 * time.Millisecond)
+
+	// Verify cumulative count
+	p.Require().Equal(uint64(15), m.LostEvents())
 
 	p.Require().NoError(m.Close())
 }
