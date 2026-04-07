@@ -78,11 +78,12 @@ func extractJa3Array(raw []byte, size int) []uint16 {
 	if size == 2 {
 		limit = limit*256 + int(raw[1])
 	}
-	if actual < limit {
-		limit = actual
+	// Validate that the length prefix + header size does not exceed actual buffer
+	if size+limit > actual {
+		return nil
 	}
 	var array []uint16
-	for pos := size; pos <= limit; pos += size {
+	for pos := size; pos+size <= size+limit; pos += size {
 		value := uint16(raw[pos])
 		if size == 2 {
 			value = value*256 + uint16(raw[pos+1])
