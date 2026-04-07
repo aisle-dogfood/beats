@@ -74,6 +74,7 @@ type Monitor struct {
 	running     uint32
 	isRecursive bool
 	closeErr    error
+	lostEvents  uint64 // Counter for lost perf events
 }
 
 func New(isRecursive bool, log *logp.Logger) (*Monitor, error) {
@@ -157,6 +158,10 @@ func (w *Monitor) ErrorChannel() <-chan error {
 	return w.errC
 }
 
+func (w *Monitor) LostEvents() uint64 {
+	return atomic.LoadUint64(&w.lostEvents)
+}
+
 func (w *Monitor) writeErr(err error) {
 	select {
 	case w.errC <- err:
@@ -212,8 +217,10 @@ func (w *Monitor) Start() error {
 				return
 
 			case lost := <-w.perfChannel.LostC():
-				w.writeErr(fmt.Errorf("events lost %d", lost))
-				return
+				// Log lost events and continue monitoring instead of terminating
+				atomic.AddUint64(&w.lostEvents, lost)
+				w.log.Warnf("perf events lost: %d (total lost: %d)", lost, atomic.LoadUint64(&w.lostEvents))
+				continue
 
 			case err := <-w.pathMonitor.ErrC():
 				w.writeErr(err)
