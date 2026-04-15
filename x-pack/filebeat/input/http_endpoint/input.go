@@ -378,7 +378,7 @@ func newHandler(ctx context.Context, c config, prg *program, pub func(beat.Event
 			hmacKey:        c.HMACKey,
 			hmacType:       c.HMACType,
 			hmacPrefix:     c.HMACPrefix,
-			maxBodySize:    -1,
+			maxBodySize:    defaultMaxBodyBytes,
 			optionsHeaders: c.OptionsHeaders,
 			optionsStatus:  c.OptionsStatus,
 		},
