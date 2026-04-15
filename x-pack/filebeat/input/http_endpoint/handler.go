@@ -40,7 +40,16 @@ import (
 	"github.com/elastic/mito/lib"
 )
 
-const headerContentEncoding = "Content-Encoding"
+const (
+	headerContentEncoding = "Content-Encoding"
+	// defaultMaxBodyBytes is the default maximum request body size (100MB).
+	// This prevents unbounded memory allocation from large JSON payloads
+	// or gzip decompression bombs.
+	defaultMaxBodyBytes = 100 * 1024 * 1024
+	// maxTracerBodyBytes is the maximum number of bytes to buffer for request tracing.
+	// Even though we may accept larger bodies, we only log the first 10KB.
+	maxTracerBodyBytes = 10 * 1024
+)
 
 var (
 	errBodyEmpty       = errors.New("body cannot be empty")
@@ -167,6 +176,14 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 	h.metrics.batchesReceived.Add(1)
 	h.metrics.contentLength.Update(r.ContentLength)
+
+	// Apply body size limit to the raw request body BEFORE any decompression
+	// to prevent gzip bombs and other decompression attacks.
+	// http.MaxBytesReader will return an error if the limit is exceeded.
+	if h.validator.maxBodySize > 0 {
+		r.Body = http.MaxBytesReader(w, r.Body, h.validator.maxBodySize)
+	}
+
 	body, code, err := getBodyReader(r)
 	if err != nil {
 		h.status.UpdateStatus(status.Degraded, "unable to get body reader: "+err.Error())
@@ -186,19 +203,18 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer body.Close()
 
-	if h.validator.maxBodySize >= 0 {
-		body = io.NopCloser(io.LimitReader(body, h.validator.maxBodySize))
-	}
-
 	if h.reqLogger != nil {
-		// If we are logging, keep a copy of the body for the logger.
+		// If we are logging, keep a limited copy of the body for the logger.
 		// This is stashed in the r.Body field. This is only safe
 		// because we are closing the original body in a defer and
 		// r.Body is not otherwise referenced by the non-logging logic
 		// after the call to getBodyReader above.
-		var buf bytes.Buffer
-		body = readCloserWithTee(body, &buf)
-		r.Body = io.NopCloser(&buf)
+		// We use a limitedBuffer to prevent unbounded memory allocation
+		// from large request bodies - only the first maxTracerBodyBytes
+		// are buffered for logging.
+		buf := newLimitedBuffer(maxTracerBodyBytes)
+		body = readCloserWithTee(body, buf)
+		r.Body = io.NopCloser(&buf.buf)
 	}
 
 	objs, code, err := httpReadJSON(body, h.program)
@@ -698,4 +714,35 @@ func readCloserWithTee(rc io.ReadCloser, w io.Writer) io.ReadCloser {
 		Reader: io.TeeReader(rc, w),
 		closer: rc,
 	}
+}
+
+// limitedBuffer is a Writer that only buffers up to a maximum number of bytes.
+// After the limit is reached, additional writes are discarded (but still return success).
+// This prevents unbounded memory allocation when buffering request bodies for logging.
+type limitedBuffer struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func newLimitedBuffer(limit int) *limitedBuffer {
+	return &limitedBuffer{limit: limit}
+}
+
+func (lb *limitedBuffer) Write(p []byte) (n int, err error) {
+	// Always report the full number of bytes as written to keep
+	// the TeeReader happy, but only buffer up to the limit.
+	n = len(p)
+	remaining := lb.limit - lb.buf.Len()
+	if remaining > 0 {
+		if len(p) <= remaining {
+			lb.buf.Write(p)
+		} else {
+			lb.buf.Write(p[:remaining])
+		}
+	}
+	return n, nil
+}
+
+func (lb *limitedBuffer) Bytes() []byte {
+	return lb.buf.Bytes()
 }
